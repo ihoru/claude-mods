@@ -1,11 +1,18 @@
 {
   "name": "claude-mods",
-  "owner": { "name": "ihoru" },
+  "owner": {
+    "name": "ihoru"
+  },
   "plugins": [
     {
       "name": "open-in-pycharm",
       "source": "./open-in-pycharm",
       "description": "/pycharm opens the session's project in PyCharm (Linux, macOS, Windows)"
+    },
+    {
+      "name": "open-terminal",
+      "source": "./open-terminal",
+      "description": "/terminal opens a desktop terminal window in the session's worktree (Linux, macOS)"
     }
   ]
 }
