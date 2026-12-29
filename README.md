@@ -29,9 +29,10 @@ In the desktop app, where `/plugin` does not run: click + next to the prompt box
 
 ## open-terminal
 
-Adds a `/terminal` slash command that opens a terminal window on the desktop of the machine the session runs on, in the session's worktree. Works on Linux (X11 and Wayland) and macOS.
+Adds a `/terminal` slash command that opens a terminal window on the desktop of the machine the session runs on, in the worktree of the task. Works on Linux (X11 and Wayland) and macOS.
 
 - `/terminal` opens the git root of the session's folder (the worktree), or the session's folder itself outside git.
+- When the branch there has no work of its own (no uncommitted changes, no commits the default branch lacks) and Claude has been working in another worktree of the same repository, `/terminal` opens that worktree. This is for sessions that start in an automatically created worktree and do the task in a second one. The worktree is found in the session's own transcript: the last one where Claude wrote a file or that its commands moved to with `cd` or `git -C`. `/terminal .` always opens the session's folder.
 - `/terminal <folder>` opens that folder (relative paths resolve against the session folder).
 - The terminal is taken from `$TERMINAL`, then `x-terminal-emulator`, then the usual ones: gnome-terminal, ptyxis, konsole, kitty, alacritty, wezterm, foot, xfce4-terminal, tilix, terminator, xterm. On macOS it opens Terminal.app.
 - The window is started detached from the session. When the session has no `DISPLAY`, `WAYLAND_DISPLAY` or D-Bus session address (a session started over Remote Control or ssh), they are taken from the graphical session's sockets.

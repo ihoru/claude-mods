@@ -1,4 +1,4 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 // $1 is the folder to open. Prints "<terminal> <folder>" on success; exits 2 when the
 // folder is missing, 3 when no graphical session is found, 4 when no terminal is found.
@@ -65,11 +65,111 @@ case "$kind" in
 esac
 echo "$term $dir"`
 
+// $1 is the session's folder. Prints its root, "own" when the branch there has work of its
+// own (uncommitted changes, or commits the default branch lacks) or "idle", then the
+// repository's worktrees.
+const WORKTREES = `
+cd "$1" && git rev-parse --show-toplevel 2>/dev/null || exit 1
+state=idle
+[ -n "$(git status --porcelain 2>/dev/null | head -n 1)" ] && state=own
+for base in origin/HEAD origin/main origin/master main master; do
+  git rev-parse -q --verify "$base^{commit}" >/dev/null 2>&1 || continue
+  [ -n "$(git rev-list -n 1 "$base..HEAD")" ] && state=own
+  break
+done
+echo "$state"
+git worktree list --porcelain`
+
+const WRITERS = ['Edit', 'Write', 'NotebookEdit']
+
+function resolvePath(path: string, base: string, home: string): string {
+  const full = path === '~' || path.startsWith('~/') ? home + path.slice(1) : path
+  const parts: string[] = []
+  for (const part of (full.startsWith('/') ? full : `${base}/${full}`).split('/')) {
+    if (part === '..') parts.pop()
+    else if (part && part !== '.') parts.push(part)
+  }
+
+  return `/${parts.join('/')}`
+}
+
+// The folders a shell command moved to (`cd <folder>`, `git -C <folder>`), in order.
+// Variables the command itself sets are filled in; a folder that needs any other is skipped.
+export function foldersOf(command: string, cwd: string, home: string): string[] {
+  const vars: Record<string, string> = { HOME: home, PWD: cwd }
+  const found: string[] = []
+  let base = cwd
+  const word = `("[^"]*"|'[^']*'|[^\\s;&|()<>"']+)`
+  const steps = new RegExp(
+    `(?:^|[\\s;&|(])(?:(\\w+)=${word}|(cd|git\\s+-C)\\s+(?:--\\s+)?${word})`,
+    'g',
+  )
+
+  for (const [, name, value, verb, target] of command.matchAll(steps)) {
+    const raw = value ?? target ?? ''
+    let text = raw.replace(/^["']|["']$/g, '')
+    if (!raw.startsWith("'")) {
+      text = text.replace(/\$(?:(\w+)|\{(\w+)\})/g, (all, a, b) => vars[a ?? b] ?? all)
+    }
+    if (name) {
+      vars[name] = text.startsWith('~/') ? home + text.slice(1) : text
+      continue
+    }
+    if (!text || text === '-' || /[$`]/.test(text)) continue
+    const folder = resolvePath(text, base, home)
+    found.push(folder)
+    if (verb === 'cd') base = folder
+  }
+
+  return found
+}
+
+// The worktree Claude last worked in, when it is another one of the session's repository.
+// A session may start in a worktree made for it and do its task in a second one, so the
+// session's own transcript is read: the files Claude wrote and the folders its commands
+// moved to. Undefined keeps the session's own worktree.
+async function taskWorktree($: EngineInterface, cwd: string): Promise<string | undefined> {
+  const { exitCode, stdout } = await $.process.run(['sh', '-c', WORKTREES, 'sh', cwd])
+  if (exitCode !== 0) return undefined
+  const [root, state, ...list] = stdout.split('\n')
+  if (state !== 'idle') return undefined
+
+  const trees = list
+    .join('\n')
+    .split('\n\n')
+    .filter(entry => entry.startsWith('worktree ') && !/^(prunable|bare)/m.test(entry))
+    .map(entry => entry.split('\n')[0]?.slice('worktree '.length) ?? '')
+  // The first entry is the main checkout, where a session goes to fetch or add a worktree.
+  const main = list[0]?.slice('worktree '.length)
+  const treeOf = (path: string) =>
+    trees
+      .filter(tree => path === tree || path.startsWith(`${tree}/`))
+      .sort((a, b) => b.length - a.length)[0]
+
+  const home = (await $.env.get('HOME')) ?? ''
+  const uses = (await $.session.messages()).flatMap(message => message.toolUses)
+  for (const { tool, input } of uses.reverse()) {
+    if (WRITERS.includes(tool)) {
+      const tree = treeOf(String(input.file_path ?? input.notebook_path ?? ''))
+      if (tree === root) return undefined
+      if (tree && tree !== main) return tree
+    } else if (tool === 'Bash') {
+      const tree = foldersOf(String(input.command ?? ''), cwd, home)
+        .map(treeOf)
+        .filter(found => found && found !== main && found !== root)
+        .at(-1)
+      if (tree) return tree
+    }
+  }
+
+  return undefined
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'terminal',
-      description: "Open a terminal window on the desktop in the session's worktree",
+      description: "Open a terminal window on the desktop in the task's worktree",
       argumentHint: '[path]',
     })
 
@@ -82,7 +182,7 @@ export const register: Register = on => {
     // With no path the worktree root is opened; a given path is opened as it is.
     const mode = dir ? 'exact' : 'root'
     if (dir.startsWith('~/')) dir = `${(await $.env.get('HOME')) ?? ''}${dir.slice(1)}`
-    if (!dir) dir = cwd
+    if (!dir) dir = (await taskWorktree($, cwd).catch(() => undefined)) ?? cwd
     else if (!dir.startsWith('/')) dir = `${cwd}/${dir}`
 
     try {

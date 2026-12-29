@@ -12,7 +12,7 @@
     {
       "name": "open-terminal",
       "source": "./open-terminal",
-      "description": "/terminal opens a desktop terminal window in the session's worktree (Linux, macOS)"
+      "description": "/terminal opens a desktop terminal window in the task's worktree (Linux, macOS)"
     }
   ]
 }
